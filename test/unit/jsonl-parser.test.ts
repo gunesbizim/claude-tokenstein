@@ -41,7 +41,7 @@ describe("isHumanUserLine", () => {
 
   it("returns false for user with non-array non-string content", () => {
     expect(
-      isHumanUserLine({ raw: "", type: "user", message: { content: undefined } }),
+      isHumanUserLine({ raw: "", type: "user", message: {} }),
     ).toBe(false);
   });
 
