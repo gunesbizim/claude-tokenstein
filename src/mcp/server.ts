@@ -6,10 +6,12 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { openReader, openWriter, closeWriter } from "../db/duckdb.js";
-import { loadPrices } from "../pricing/loader.js";
+import { loadPrices, unknownModels, clearUnknownWarnings } from "../pricing/loader.js";
 import { getRate, fxFooter } from "../pricing/fx.js";
 import { loadConfig } from "../config.js";
-import { ingestAll } from "../ingest/orchestrator.js";
+import { ingestAll, detectUnknownModels } from "../ingest/orchestrator.js";
+import { updatePricesForModels } from "../pricing/litellm.js";
+import type { PriceUpdateResult } from "../pricing/litellm.js";
 import { renderTodayCommand } from "../reports/today.js";
 import { renderYTDCommand } from "../reports/ytd.js";
 import { renderAllTimeCommand } from "../reports/alltime.js";
@@ -38,9 +40,20 @@ function textResult(text: string) {
   return { content: [{ type: "text" as const, text }] };
 }
 
+function unknownFooter(): string | null {
+  const um = unknownModels();
+  return um.length
+    ? `[no pricing for: ${um.join(", ")} — costs shown as $0; run tokenstein_update_prices]`
+    : null;
+}
+
+function priceUpdateLine(u: PriceUpdateResult): string {
+  return `prices — updated:${u.updated.join(",") || "-"} unknown:${u.stillUnknown.join(",") || "-"}`;
+}
+
 export async function startMcpServer(): Promise<void> {
   const server = new Server(
-    { name: "claude-tokenstein", version: "0.4.1" },
+    { name: "claude-tokenstein", version: "0.5.0" },
     { capabilities: { tools: {} } },
   );
 
@@ -149,6 +162,16 @@ export async function startMcpServer(): Promise<void> {
           },
         },
       },
+      {
+        name: "tokenstein_update_prices",
+        description: "Fetch pricing for any ingested models missing from the price table (from LiteLLM) and persist it to the local override",
+        inputSchema: {
+          type: "object" as const,
+          properties: {
+            force: { type: "boolean", description: "Ignore the fetch TTL and refetch (default: false)" },
+          },
+        },
+      },
     ],
   }));
 
@@ -160,10 +183,13 @@ export async function startMcpServer(): Promise<void> {
       const currency = parseCurrency(args);
       const conn = await openReader();
       try {
+        clearUnknownWarnings();
         const prices = await loadPrices();
         const { rate, footer } = await resolveRate(conn, currency);
         let out = await renderTodayCommand(conn, prices, currency, rate);
         if (footer) out += `\n${footer}`;
+        const uf = unknownFooter();
+        if (uf) out += `\n${uf}`;
         return textResult(out);
       } finally {
         conn.closeSync();
@@ -174,10 +200,13 @@ export async function startMcpServer(): Promise<void> {
       const currency = parseCurrency(args);
       const conn = await openReader();
       try {
+        clearUnknownWarnings();
         const prices = await loadPrices();
         const { rate, footer } = await resolveRate(conn, currency);
         let out = await renderYTDCommand(conn, prices, currency, rate);
         if (footer) out += `\n${footer}`;
+        const uf = unknownFooter();
+        if (uf) out += `\n${uf}`;
         return textResult(out);
       } finally {
         conn.closeSync();
@@ -188,10 +217,13 @@ export async function startMcpServer(): Promise<void> {
       const currency = parseCurrency(args);
       const conn = await openReader();
       try {
+        clearUnknownWarnings();
         const prices = await loadPrices();
         const { rate, footer } = await resolveRate(conn, currency);
         let out = await renderAllTimeCommand(conn, prices, currency, rate);
         if (footer) out += `\n${footer}`;
+        const uf = unknownFooter();
+        if (uf) out += `\n${uf}`;
         return textResult(out);
       } finally {
         conn.closeSync();
@@ -206,10 +238,13 @@ export async function startMcpServer(): Promise<void> {
       const currency = parseCurrency(args);
       const conn = await openReader();
       try {
+        clearUnknownWarnings();
         const prices = await loadPrices();
         const { rate, footer } = await resolveRate(conn, currency);
         let out = await renderReportCommand(conn, days, prices, currency, rate);
         if (footer) out += `\n${footer}`;
+        const uf = unknownFooter();
+        if (uf) out += `\n${uf}`;
         return textResult(out);
       } finally {
         conn.closeSync();
@@ -222,9 +257,12 @@ export async function startMcpServer(): Promise<void> {
       const currency = parseCurrency(args);
       const conn = await openReader();
       try {
+        clearUnknownWarnings();
         const prices = await loadPrices();
         const { rate } = await resolveRate(conn, currency);
-        const out = await renderSessionCommand(conn, sessionId, prices, currency, rate);
+        let out = await renderSessionCommand(conn, sessionId, prices, currency, rate);
+        const uf = unknownFooter();
+        if (uf) out += `\n${uf}`;
         return textResult(out);
       } finally {
         conn.closeSync();
@@ -258,9 +296,12 @@ export async function startMcpServer(): Promise<void> {
       const currency = parseCurrency(args);
       const conn = await openReader();
       try {
+        clearUnknownWarnings();
         const prices = await loadPrices();
         const { rate, footer } = await resolveRate(conn, currency);
-        const out = await renderCostCommand(conn, month, prices, currency, rate, footer ?? undefined);
+        let out = await renderCostCommand(conn, month, prices, currency, rate, footer ?? undefined);
+        const uf = unknownFooter();
+        if (uf) out += `\n${uf}`;
         return textResult(out);
       } finally {
         conn.closeSync();
@@ -312,10 +353,32 @@ export async function startMcpServer(): Promise<void> {
           const s = results.adminApi;
           parts.push(`admin_api — messages:${s.messagesInserted} buckets:${s.linesRead}`);
         }
+        if (results.priceUpdate) {
+          parts.push(priceUpdateLine(results.priceUpdate));
+        }
         return textResult(parts.join("\n") || "Ingest complete.");
       } finally {
         conn.closeSync();
         closeWriter();
+      }
+    }
+
+    if (name === "tokenstein_update_prices") {
+      const force = args["force"] === true;
+      const conn = await openReader();
+      try {
+        const unknown = await detectUnknownModels(conn);
+        if (unknown.length === 0) {
+          return textResult("All ingested models are priced.");
+        }
+        const result = await updatePricesForModels(unknown, { force });
+        let out = priceUpdateLine(result);
+        if (!result.fetched) {
+          out += "\n(pricing not refetched — TTL still fresh or fetch unavailable; use force:true)";
+        }
+        return textResult(out);
+      } finally {
+        conn.closeSync();
       }
     }
 

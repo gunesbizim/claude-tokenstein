@@ -1,6 +1,6 @@
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { costUsd, costEur } from "../pricing/cost.js";
-import { priceFor } from "../pricing/loader.js";
+import { resolvePrice } from "../pricing/loader.js";
 import type { PriceTable } from "../pricing/types.js";
 import type { HtmlDayRow } from "./html-queries.js";
 import {
@@ -53,7 +53,7 @@ function buildSummary(
   fxRate: number,
 ): PeriodSummary {
   const periodRows: PeriodRow[] = rows.map((r) => {
-    const p = priceFor(prices, r.model);
+    const p = resolvePrice(prices, r.model);
     const usd = costUsd(
       { input_tokens: r.input, output_tokens: r.output, cache_creation_input_tokens: r.cache_write, cache_read_input_tokens: r.cache_read },
       p,
@@ -79,8 +79,8 @@ function buildSummary(
     totalCacheReadCost: (() => {
       let sum = 0;
       for (const r of rows) {
-        const p = priceFor(prices, r.model);
-        const usd = p ? (r.cache_read / 1e6) * p.cache_read : 0;
+        const p = resolvePrice(prices, r.model);
+        const usd = (r.cache_read / 1e6) * p.cache_read;
         sum += currency === "eur" ? costEur(usd, fxRate) : usd;
       }
       return sum;

@@ -1,7 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdir, writeFile, rm, readFile, access } from "node:fs/promises";
 import { dirname } from "node:path";
-import { loadPrices, priceFor, canonicalModelId } from "../../src/pricing/loader.js";
+import {
+  loadPrices,
+  priceFor,
+  canonicalModelId,
+  unknownModels,
+  clearUnknownWarnings,
+} from "../../src/pricing/loader.js";
 import { pricesOverridePath } from "../../src/db/paths.js";
 
 const overridePath = pricesOverridePath();
@@ -147,7 +153,7 @@ describe("priceFor", () => {
 
 describe("canonicalModelId", () => {
   it("returns alias when model is in MODEL_ALIASES", () => {
-    expect(canonicalModelId("claude-opus-latest")).toBe("claude-opus-4-7");
+    expect(canonicalModelId("claude-opus-latest")).toBe("claude-opus-4-8");
   });
 
   it("strips 8-digit date suffix from model id (m truthy branch)", () => {
@@ -161,6 +167,33 @@ describe("canonicalModelId", () => {
 
   it("returns raw for plain model name with no digits at end", () => {
     expect(canonicalModelId("gpt-4o")).toBe("gpt-4o");
+  });
+});
+
+describe("bundled price table", () => {
+  it("includes all five current models with correct rates", async () => {
+    const prices = await loadPrices();
+    expect(prices["claude-fable-5"]).toEqual({
+      input: 10, output: 50, cache_write: 12.5, cache_read: 1,
+    });
+    expect(prices["claude-opus-4-8"]).toEqual({
+      input: 5, output: 25, cache_write: 6.25, cache_read: 0.5,
+    });
+    expect(prices["claude-opus-4-7"]?.input).toBe(5);
+    expect(prices["claude-haiku-4-5"]?.input).toBe(1);
+    expect(prices["claude-sonnet-4-6"]?.input).toBe(3);
+  });
+});
+
+describe("unknown-model tracking", () => {
+  it("records and clears unknown canonical ids", () => {
+    clearUnknownWarnings();
+    expect(unknownModels()).toEqual([]);
+    priceFor({}, "made-up-model-z");
+    priceFor({}, "made-up-model-a");
+    expect(unknownModels()).toEqual(["made-up-model-a", "made-up-model-z"]);
+    clearUnknownWarnings();
+    expect(unknownModels()).toEqual([]);
   });
 });
 

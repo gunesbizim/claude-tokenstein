@@ -10,7 +10,7 @@ export const MODEL_ALIASES: Record<string, string> = {
   "claude-opus-4-5-20250929": "claude-opus-4-5",
   "claude-sonnet-4-5-20250929": "claude-sonnet-4-5",
   "claude-haiku-4-5-20251001": "claude-haiku-4-5",
-  "claude-opus-latest": "claude-opus-4-7",
+  "claude-opus-latest": "claude-opus-4-8",
   "claude-sonnet-latest": "claude-sonnet-4-6",
   "claude-haiku-latest": "claude-haiku-4-5",
 };
@@ -24,6 +24,33 @@ export function canonicalModelId(raw: string): string {
 
 const warnedUnknown = new Set<string>();
 
+/**
+ * Last-resort pricing for a model that is neither in the bundled/override table
+ * nor resolvable via the LiteLLM API. Defaults to $10/MTok in, $50/MTok out
+ * (cache_write 1.25x input, cache_read 0.1x input). Opus models bill at half
+ * these rates. Keeps cost estimates non-zero for brand-new models.
+ */
+export function fallbackPrice(model: string): ModelPrice {
+  const isOpus = /opus/i.test(canonicalModelId(model));
+  const input = isOpus ? 5.0 : 10.0;
+  const output = isOpus ? 25.0 : 50.0;
+  return {
+    input,
+    output,
+    cache_write: input * 1.25,
+    cache_read: input * 0.1,
+  };
+}
+
+/**
+ * Resolve pricing for a model, falling back to {@link fallbackPrice} when the
+ * table has no entry. Unlike {@link priceFor}, this never returns null — use it
+ * at cost-computation sites so unpriced models still produce an estimate.
+ */
+export function resolvePrice(table: PriceTable, model: string): ModelPrice {
+  return priceFor(table, model) ?? fallbackPrice(model);
+}
+
 export function priceFor(table: PriceTable, model: string): ModelPrice | null {
   const canon = canonicalModelId(model);
   const p = table[canon];
@@ -32,6 +59,16 @@ export function priceFor(table: PriceTable, model: string): ModelPrice | null {
     return null;
   }
   return p;
+}
+
+/** Canonical model ids seen since the last clear that had no pricing. */
+export function unknownModels(): string[] {
+  return [...warnedUnknown].sort();
+}
+
+/** Reset the unknown-model tracker (long-lived processes call this per render). */
+export function clearUnknownWarnings(): void {
+  warnedUnknown.clear();
 }
 
 export async function loadPrices(): Promise<PriceTable> {
