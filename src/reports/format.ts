@@ -1,5 +1,5 @@
 import { costUsd, costEur } from "../pricing/cost.js";
-import { priceFor } from "../pricing/loader.js";
+import { resolvePrice } from "../pricing/loader.js";
 import { formatCurrency, formatTokens } from "./render.js";
 import type { PriceTable } from "../pricing/types.js";
 import type { ModelRow } from "./queries.js";
@@ -10,7 +10,7 @@ export function computeRowCost(
   currency: "usd" | "eur",
   fxRate: number,
 ): string {
-  const p = priceFor(prices, row.model);
+  const p = resolvePrice(prices, row.model);
   const usd = costUsd(
     {
       input_tokens: row.input,

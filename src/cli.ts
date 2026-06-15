@@ -5,8 +5,10 @@ import { Command } from "commander";
 import { initLogger, log } from "./log.js";
 import { TokensteinError } from "./errors.js";
 import { openWriter, openReader, closeWriter } from "./db/duckdb.js";
-import { ingestAll } from "./ingest/orchestrator.js";
-import { loadPrices } from "./pricing/loader.js";
+import { ingestAll, detectUnknownModels } from "./ingest/orchestrator.js";
+import { loadPrices, unknownModels } from "./pricing/loader.js";
+import { updatePricesForModels } from "./pricing/litellm.js";
+import type { PriceUpdateResult } from "./pricing/litellm.js";
 import { getRate, fxFooter } from "./pricing/fx.js";
 import { loadConfig } from "./config.js";
 import { reportPath } from "./db/paths.js";
@@ -33,6 +35,19 @@ const program = new Command()
 
 function getCurrency(opts: { currency?: string }): "usd" | "eur" {
   return opts.currency === "eur" ? "eur" : "usd";
+}
+
+function priceUpdateLine(u: PriceUpdateResult): string {
+  return `prices — updated:${u.updated.join(",") || "-"} unknown:${u.stillUnknown.join(",") || "-"}`;
+}
+
+function printUnknownFooter(): void {
+  const um = unknownModels();
+  if (um.length) {
+    console.log(
+      `[no pricing for: ${um.join(", ")} — costs shown as $0; run 'claude-tokenstein update-prices']`,
+    );
+  }
 }
 
 async function resolveRate(
@@ -76,12 +91,37 @@ program
           console.log(`admin_api — messages:${s.messagesInserted} buckets:${s.linesRead}`);
           log.info("ingest.admin_api.done", s);
         }
+        if (results.priceUpdate) {
+          console.log(priceUpdateLine(results.priceUpdate));
+        }
       } finally {
         conn.closeSync();
         closeWriter();
       }
     },
   );
+
+program
+  .command("update-prices")
+  .description("Fetch pricing for any ingested models missing from the price table")
+  .option("--force", "ignore the fetch TTL and refetch")
+  .action(async (opts: { force?: boolean }) => {
+    const conn = await openReader();
+    try {
+      const unknown = await detectUnknownModels(conn);
+      if (unknown.length === 0) {
+        console.log("All ingested models are priced.");
+        return;
+      }
+      const result = await updatePricesForModels(unknown, { force: opts.force ?? false });
+      console.log(priceUpdateLine(result));
+      if (!result.fetched) {
+        console.log("(pricing not refetched — TTL still fresh or fetch unavailable; use --force)");
+      }
+    } finally {
+      conn.closeSync();
+    }
+  });
 
 program
   .command("report <days>")
@@ -100,6 +140,7 @@ program
       : await renderReportCommand(conn, days, prices, currency, rate);
     console.log(output);
     if (footer) console.log(footer);
+    printUnknownFooter();
     conn.closeSync();
   });
 
@@ -118,6 +159,7 @@ program
       : await renderTodayCommand(conn, prices, currency, rate);
     console.log(output);
     if (footer) console.log(footer);
+    printUnknownFooter();
     conn.closeSync();
   });
 
@@ -133,6 +175,7 @@ program
     const { renderSessionCommand } = await import("./reports/session.js");
     const output = await renderSessionCommand(conn, id, prices, currency, rate);
     console.log(output);
+    printUnknownFooter();
     conn.closeSync();
   });
 
@@ -182,6 +225,7 @@ program
       : await renderYTDCommand(conn, prices, currency, rate);
     console.log(output);
     if (footer) console.log(footer);
+    printUnknownFooter();
     conn.closeSync();
   });
 
@@ -200,6 +244,7 @@ program
       : await renderAllTimeCommand(conn, prices, currency, rate);
     console.log(output);
     if (footer) console.log(footer);
+    printUnknownFooter();
     conn.closeSync();
   });
 
@@ -217,6 +262,7 @@ program
       ? JSON.stringify(await collectCostCommand(conn, month), null, 2)
       : await renderCostCommand(conn, month, prices, currency, rate, footer ?? undefined);
     console.log(output);
+    printUnknownFooter();
     conn.closeSync();
   });
 

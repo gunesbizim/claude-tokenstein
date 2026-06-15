@@ -4,6 +4,23 @@ import { ingestFile } from "./claude-code.js";
 import { ingestAdminApi } from "./admin-api.js";
 import type { IngestStats } from "./types.js";
 import { log } from "../log.js";
+import { loadPrices, priceFor, canonicalModelId } from "../pricing/loader.js";
+import { updatePricesForModels } from "../pricing/litellm.js";
+import type { PriceUpdateResult } from "../pricing/litellm.js";
+
+/** Distinct ingested model ids (canonicalized) that have no entry in the price table. */
+export async function detectUnknownModels(conn: DuckDBConnection): Promise<string[]> {
+  const table = await loadPrices();
+  const reader = await conn.runAndReadAll(
+    "SELECT DISTINCT model FROM messages WHERE model IS NOT NULL",
+  );
+  const unknown = new Set<string>();
+  for (const row of reader.getRowObjects()) {
+    const model = String(row["model"]);
+    if (priceFor(table, model) === null) unknown.add(canonicalModelId(model));
+  }
+  return [...unknown].sort();
+}
 
 export async function ingestClaudeCode(
   conn: DuckDBConnection,
@@ -60,10 +77,15 @@ export async function ingestAll(
     adminApiKey?: string;
     lookbackDays?: number;
   },
-): Promise<{ claudeCode?: IngestStats; adminApi?: { messagesInserted: number; linesRead: number } }> {
+): Promise<{
+  claudeCode?: IngestStats;
+  adminApi?: { messagesInserted: number; linesRead: number };
+  priceUpdate?: PriceUpdateResult;
+}> {
   const results: {
     claudeCode?: IngestStats;
     adminApi?: { messagesInserted: number; linesRead: number };
+    priceUpdate?: PriceUpdateResult;
   } = {};
 
   if (opts.source === "claude_code" || opts.source === "all") {
@@ -79,6 +101,17 @@ export async function ingestAll(
         lookbackDays: opts.lookbackDays ?? 30,
         ...(opts.dryRun !== undefined && { dryRun: opts.dryRun }),
       });
+    }
+  }
+
+  if (!opts.dryRun) {
+    try {
+      const unknown = await detectUnknownModels(conn);
+      if (unknown.length > 0) {
+        results.priceUpdate = await updatePricesForModels(unknown);
+      }
+    } catch (e) {
+      log.warn("price_update.failed", { error: String(e) });
     }
   }
 

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { runMigrations } from "../../src/db/migrate.js";
 import { ingestFile } from "../../src/ingest/claude-code.js";
+import { detectUnknownModels } from "../../src/ingest/orchestrator.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, "../fixtures/jsonl");
@@ -84,6 +85,28 @@ describe("ingestFile — no-usage fixture", () => {
     const { conn, db } = await freshConn("nousage");
     const stats = await ingestFile(conn, join(FIXTURES, "no-usage-only.jsonl"), {});
     expect(stats.messagesInserted).toBe(0);
+    conn.closeSync();
+    db.closeSync();
+  });
+});
+
+describe("detectUnknownModels", () => {
+  it("returns [] when every ingested model is in the bundled price table", async () => {
+    const { conn, db } = await freshConn("fable-known");
+    await ingestFile(conn, join(FIXTURES, "fable-turn.jsonl"), {});
+    expect(await detectUnknownModels(conn)).toEqual([]);
+    conn.closeSync();
+    db.closeSync();
+  });
+
+  it("returns the canonical id of an ingested model with no pricing", async () => {
+    const { conn, db } = await freshConn("unknown-model");
+    await conn.run(
+      `INSERT INTO messages (id, session_id, project_cwd, ts, model, source, input_tokens, output_tokens)
+       VALUES ('00000000-0000-0000-0000-000000000001', 'sess-x', '/tmp', '2026-06-01T00:00:00Z',
+               'made-up-model-2099', 'claude_code', 1, 1)`,
+    );
+    expect(await detectUnknownModels(conn)).toEqual(["made-up-model-2099"]);
     conn.closeSync();
     db.closeSync();
   });

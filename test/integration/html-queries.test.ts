@@ -183,12 +183,15 @@ describe("queryQuarter", () => {
     const { conn, db } = await freshConn("quarter-week-group");
     const now = new Date();
     const weekMon = isoWeekStart(now);
-    const weekTue = new Date(weekMon.getTime() + 86400000);
+    // Second day must stay within the same ISO week AND not be in the future
+    // (queryQuarter excludes data after today). `now` is always in weekMon's
+    // ISO week and never future, so it is safe on every weekday — including
+    // Monday, where it collapses onto weekMon and still groups to one row.
     const monStr = `${weekMon.getUTCFullYear()}-${String(weekMon.getUTCMonth() + 1).padStart(2, "0")}-${String(weekMon.getUTCDate()).padStart(2, "0")} 09:00:00`;
-    const tueStr = `${weekTue.getUTCFullYear()}-${String(weekTue.getUTCMonth() + 1).padStart(2, "0")}-${String(weekTue.getUTCDate()).padStart(2, "0")} 09:00:00`;
+    const todayStr = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")} 10:00:00`;
 
     await insertMessage(conn, { ts: monStr, model: "model-a", input: 100, output: 50 });
-    await insertMessage(conn, { ts: tueStr, model: "model-a", input: 200, output: 100 });
+    await insertMessage(conn, { ts: todayStr, model: "model-a", input: 200, output: 100 });
 
     const rows = await queryQuarter(conn);
     const modelA = rows.filter((r) => r.model === "model-a");
